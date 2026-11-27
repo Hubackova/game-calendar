@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Supabase CLI — lokalni stav propojeni, do repa patri jen migrace.
+supabase/.temp
+supabase/.branches

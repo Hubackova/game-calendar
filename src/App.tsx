@@ -10,7 +10,21 @@ import "./App.css";
 import type { Game } from "./types";
 import { suggestDescription } from "./gemini";
 import { EDITOR_TOOLS } from "./config";
-import { loadMarks, saveMarks, type Mark } from "./favorites";
+import {
+  loadMarks,
+  pushMark,
+  saveMarks,
+  syncMarks,
+  type Mark,
+} from "./favorites";
+import {
+  authEnabled,
+  signInWithEmail,
+  signInWithGoogle,
+  signOut,
+  supabase,
+  type Session,
+} from "./supabase";
 import { introSeen, markIntroSeen } from "./intro";
 import { applyTheme, loadTheme, type Theme } from "./theme";
 import { LANG_PREFIX } from "./meta";
@@ -1387,6 +1401,90 @@ function ThemeToggle({
  * Nastaveni, ktera clovek meni zridka — jazyk, rezim, razeni a redakcni
  * nastroje. V liste by jen zabiraly misto, tak jsou pod ozubenym kolem.
  */
+/**
+ * Prihlaseni a odhlaseni v panelu nastaveni. Cely blok zmizi, kdyz nejsou
+ * nastavene klice k Supabase — web pak bezi cistě lokalne jako driv.
+ */
+function AccountPanel({
+  session,
+  status,
+}: {
+  session: Session | null;
+  /** Prubeh synchronizace z nadrizene urovne, at ho vidi i po zavreni panelu. */
+  status: "idle" | "syncing" | "failed";
+}) {
+  const [email, setEmail] = useState("");
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "failed">(
+    "idle",
+  );
+
+  if (!authEnabled) return null;
+
+  if (session) {
+    return (
+      <div className="setting setting-account">
+        <span className="field-label">{t("account")}</span>
+        <p className="account-who">
+          {t("signedInAs")} <strong>{session.user.email}</strong>
+        </p>
+        {status === "syncing" && <p className="account-note">{t("syncing")}</p>}
+        {status === "failed" && (
+          <p className="account-note error">{t("syncFailed")}</p>
+        )}
+        <button type="button" className="inline-add" onClick={() => void signOut()}>
+          {t("signOut")}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="setting setting-account">
+      <span className="field-label">{t("account")}</span>
+      <p className="account-note">{t("signInHint")}</p>
+
+      <form
+        className="account-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setState("sending");
+          signInWithEmail(email.trim())
+            .then(() => setState("sent"))
+            .catch((error: Error) => {
+              console.error(error);
+              setState("failed");
+            });
+        }}
+      >
+        <input
+          type="email"
+          required
+          value={email}
+          placeholder={t("emailPlaceholder")}
+          aria-label={t("signIn")}
+          onChange={(event) => setEmail(event.target.value)}
+        />
+        <button type="submit" disabled={state === "sending"}>
+          {t("sendLink")}
+        </button>
+      </form>
+
+      {state === "sent" && <p className="account-note">{t("linkSent")}</p>}
+      {state === "failed" && (
+        <p className="account-note error">{t("signInFailed")}</p>
+      )}
+
+      <button
+        type="button"
+        className="inline-add"
+        onClick={() => void signInWithGoogle()}
+      >
+        {t("signInGoogle")}
+      </button>
+    </div>
+  );
+}
+
 function SettingsMenu({
   lang,
   onLang,
@@ -1395,6 +1493,7 @@ function SettingsMenu({
   sortBy,
   onSort,
   tools,
+  account,
   pinned = false,
   onHelp,
 }: {
@@ -1408,6 +1507,8 @@ function SettingsMenu({
   onSort: (value: string) => void;
   /** Redakcni nastroje na konci panelu (jen pro EDITOR_TOOLS). */
   tools?: ReactNode;
+  /** Prihlaseni; chybi, kdyz neni nastavena Supabase. */
+  account?: ReactNode;
   /** Nastroj neco rozdelal — panel nesmi zmizet, jinak by se prace ztratila. */
   pinned?: boolean;
   /** Znovu ukaze uvodni vysvetleni. */
@@ -1447,6 +1548,8 @@ function SettingsMenu({
 
       {open && (
         <div className="settings-panel">
+          {account}
+
           <div className="setting">
             <span className="field-label">{t("language")}</span>
             <Segmented
@@ -2157,14 +2260,23 @@ function ExportButton({ games, view }: { games: Game[]; view: View }) {
 
   if (view.kind !== "month" || games.length === 0) return null;
 
-  const label = state === "running" ? t("exportRunning") : t("exportImage");
+  /* Tlacitko je jen ikona, takze stav nese popisek — pro mys `title`,
+     pro ctecky `aria-label`. Selhani navic obarvi tlacitko, aby nebylo
+     videt teprve po najeti mysi. */
+  const label =
+    state === "failed"
+      ? t("exportFailed")
+      : state === "running"
+        ? t("exportRunning")
+        : t("exportImage");
 
   return (
     <button
       type="button"
-      className="export-button"
+      className={state === "failed" ? "export-button failed" : "export-button"}
       disabled={state === "running"}
-      title={state === "failed" ? t("exportFailed") : label}
+      title={label}
+      aria-label={label}
       onClick={() => {
         setState("running");
         exportMonthPng({
@@ -2183,9 +2295,6 @@ function ExportButton({ games, view }: { games: Game[]; view: View }) {
       }}
     >
       <DownloadIcon />
-      <span className="export-label">
-        {state === "failed" ? t("exportFailed") : label}
-      </span>
     </button>
   );
 }
@@ -2397,6 +2506,11 @@ function App() {
 
   /** Znacky u her (srdicko / zarovka); drzi se v localStorage. */
   const [marks, setMarks] = useState<Map<number, Mark>>(loadMarks);
+  /** Prihlaseny ucet, nebo `null`. Bez Supabase zustava `null` navzdy. */
+  const [session, setSession] = useState<Session | null>(null);
+  const [syncState, setSyncState] = useState<"idle" | "syncing" | "failed">(
+    "idle",
+  );
   /** "all" = vse, "fav" = jen srdicko, "both" = srdicko i zajima me. */
   const [markFilter, setMarkFilter] = useState<"all" | "fav" | "both">("all");
   const [page, setPage] = useState(1);
@@ -2407,8 +2521,51 @@ function App() {
   /** Oznacene hry stazene podle id — nemusi byt v aktualnim vypisu. */
   const [markedGames, setMarkedGames] = useState<Game[]>([]);
 
+  /**
+   * Prihlaseni sledujeme pres `onAuthStateChange` — pokryje to i navrat z
+   * prihlasovaciho odkazu a z Google, kde se session objevi az po zpracovani
+   * adresy. `INITIAL_SESSION` prijde hned po startu, takze zadne zvlastni
+   * nacitani ulozene session neni potreba.
+   */
+  useEffect(() => {
+    if (!supabase) return;
+    const { data } = supabase.auth.onAuthStateChange((_event, next) => {
+      setSession(next);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  /**
+   * Po prihlaseni slouci lokalni znacky se serverovymi. Lokalni nemaji cas
+   * zmeny, takze jedine bezztratove reseni je sjednoceni — viz `syncMarks`.
+   */
+  useEffect(() => {
+    const userId = session?.user.id;
+    if (!userId) return;
+
+    let cancelled = false;
+    setSyncState("syncing");
+    syncMarks(userId, loadMarks())
+      .then((merged) => {
+        if (cancelled) return;
+        setMarks(merged);
+        setSyncState("idle");
+      })
+      .catch((error: Error) => {
+        console.error(error);
+        if (!cancelled) setSyncState("failed");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user.id]);
+
   /** Hra ma vzdy jen jednu znacku, takze druha tu prvni prepise. */
-  const setMark = (id: number, mark: Mark) =>
+  const setMark = (id: number, mark: Mark) => {
+    /* Kliknuti na uz nastavenou znacku ji sundava — na server pak jde
+       nahrobek (`null`), ne smazani radku. */
+    const cleared = marks.get(id) === mark;
+
     setMarks((current) => {
       const next = new Map(current);
       if (next.get(id) === mark) next.delete(id);
@@ -2416,6 +2573,10 @@ function App() {
       saveMarks(next);
       return next;
     });
+
+    const userId = session?.user.id;
+    if (userId) void pushMark(userId, id, cleared ? null : mark);
+  };
 
   /**
    * Patri oblibena hra do prave zobrazeneho obdobi? Kalendar i mesicni vypis
@@ -2677,6 +2838,7 @@ function App() {
           <SettingsMenu
             lang={lang}
             onLang={changeLang}
+            account={<AccountPanel session={session} status={syncState} />}
             /* Prazdne u hledani, kde zebricky nejsou — radek se pak skryje. */
             metrics={metrics}
             canSortByDate={!asCalendar}
