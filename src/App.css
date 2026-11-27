@@ -1036,7 +1036,8 @@
 
 .calendar {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  /* Patek, sobota a nedele (posledni tri sloupce) jsou o polovinu uzsi. */
+  grid-template-columns: repeat(4, minmax(0, 1fr)) repeat(3, minmax(0, 0.5fr));
   gap: 1px;
   background: var(--border);
   border: 1px solid var(--border);
