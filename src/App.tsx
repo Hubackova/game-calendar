@@ -19,10 +19,12 @@ import {
 } from "./favorites";
 import {
   authEnabled,
+  authMayBeActive,
+  authParamsInUrl,
+  onAuthChange,
   signInWithEmail,
   signInWithGoogle,
   signOut,
-  supabase,
   type Session,
 } from "./supabase";
 import { introSeen, markIntroSeen } from "./intro";
@@ -2469,6 +2471,11 @@ function App() {
   useEffect(() => {
     /* S jazykovym prefixem: bez nej by prvni srovnani adresy shodilo `/en/`
        na `/` a po dalsim nacteni by se stranka prepnula do cestiny. */
+    /* Pri navratu z prihlaseni nese adresa `code` nebo token v hashi. Srovnat
+       ji driv, nez si ji Supabase precte, by prihlaseni tise zahodilo —
+       knihovna se nacita dynamicky, takze na to ma o par tiku pozdeji. */
+    if (authParamsInUrl()) return;
+
     const next = localizedUrl(view, asCalendar, lang);
     if (next !== window.location.pathname + window.location.search) {
       // Prvni beh jen srovna adresu do kanonicke podoby, to neni navigace.
@@ -2528,11 +2535,12 @@ function App() {
    * nacitani ulozene session neni potreba.
    */
   useEffect(() => {
-    if (!supabase) return;
-    const { data } = supabase.auth.onAuthStateChange((_event, next) => {
-      setSession(next);
-    });
-    return () => data.subscription.unsubscribe();
+    /* Odber si vyzada nacteni knihovny, takze ho zakladame jen kdyz je koho
+       prihlasit — ulozena session nebo navrat od poskytovatele. Prihlaseni
+       zahajene z panelu vzdy odchazi pryc ze stranky a vraci se sem znovu,
+       takze o zadnou zmenu nemuzeme prijit. */
+    if (!authMayBeActive()) return;
+    return onAuthChange(setSession);
   }, []);
 
   /**

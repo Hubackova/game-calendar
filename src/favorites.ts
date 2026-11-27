@@ -8,7 +8,7 @@
  *
  * Ulozeni muze byt nedostupne (privatni okno, zakazana data), proto vzdy v try.
  */
-import { supabase } from "./supabase";
+import { getClient } from "./supabase";
 
 export type Mark = "fav" | "interest";
 
@@ -62,6 +62,7 @@ export async function pushMark(
   gameId: number,
   mark: Mark | null,
 ): Promise<void> {
+  const supabase = await getClient();
   if (!supabase) return;
   const { error } = await supabase
     .from("marks")
@@ -80,6 +81,7 @@ export async function syncMarks(
   userId: string,
   local: Map<number, Mark>,
 ): Promise<Map<number, Mark>> {
+  const supabase = await getClient();
   if (!supabase) return local;
 
   const { data, error } = await supabase
